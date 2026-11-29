@@ -66,8 +66,17 @@ helper. Read this file before you change it.
      `kAXDescriptionAttribute`, `kAXIdentifierAttribute`,
      `kAXValueAttribute` (truncate), `kAXHelpAttribute`, `kAXPositionAttribute`
      and `kAXSizeAttribute`. Walk `kAXParentAttribute` up to the window to
-     build the element path. For web content, also read `AXURL` and
-     `AXDocument` from the web area.
+     build the element path. For web content (`AXWebArea` in `WKWebView`,
+     Electron, Safari, Chrome), also read `AXDOMIdentifier`, `AXDOMClassList`,
+     `AXURL` and `AXDocument` (in both live hit tests and frozen-tree mapping),
+     preserving the parent desktop app context and full AX `elementPath`.
+   - Offscreen-rendered webviews (such as CEF painting to a GPU canvas) expose
+     no `AXWebArea`. Any desktop app can advertise active webview rects in
+     `~/.annotator/surfaces/<pid>.json` with a loopback-only `hitTestUrl` and
+     bearer token. Annotator queries matching surfaces on hover and selection
+     (150 ms timeout) and falls back cleanly to Accessibility on miss, error,
+     or timeout. See [docs/surfaces.md](docs/surfaces.md) for the exact
+     manifest and HTTP contract.
    - Electron apps expose an empty tree until asked. When the owner is an
      Electron app, set `AXManualAccessibility` to true on the app element once
      per pid. Do not set `AXEnhancedUserInterface` (it breaks window

@@ -32,8 +32,17 @@ public struct AXElementInfo: Sendable, Equatable {
         let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
         self.value = secure ? nil : value.map { AXElementInfo.truncate($0) }
         self.help = help
-        self.domId = domId.flatMap { $0.isEmpty ? nil : $0 }
-        self.domClasses = domClasses
+        self.domId = domId.flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : AXElementInfo.truncate(trimmed, to: 120)
+        }
+        self.domClasses = Array(
+            domClasses
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(24)
+                .map { AXElementInfo.truncate($0, to: 80) }
+        )
         self.text = text.map { AXElementInfo.truncate($0, to: 120) }
     }
 
@@ -51,12 +60,21 @@ public struct AXElementInfo: Sendable, Equatable {
     }
 
     /// `AXStaticText "Inbox"`, or just the role when the element has no name.
-    /// Web elements with an HTML id read `AXGroup#settings "Settings"`.
+    /// Web elements include `#id`, or up to two `.class` names when no id is present.
     public var label: String {
-        let role = (role ?? "AXUnknown") + (domId.map { "#\($0)" } ?? "")
-        guard let name else { return role }
+        let base = role ?? "AXUnknown"
+        let qualifier: String
+        if let domId {
+            qualifier = "#\(domId)"
+        } else if !domClasses.isEmpty {
+            qualifier = "." + domClasses.prefix(2).joined(separator: ".")
+        } else {
+            qualifier = ""
+        }
+        let head = base + qualifier
+        guard let name else { return head }
         let short = AXElementInfo.truncate(name.replacingOccurrences(of: "\n", with: " "), to: 60)
-        return "\(role) \"\(short.replacingOccurrences(of: "\"", with: "\\\""))\""
+        return "\(head) \"\(short.replacingOccurrences(of: "\"", with: "\\\""))\""
     }
 }
 
@@ -85,6 +103,23 @@ public struct WindowInfo: Sendable, Equatable {
     }
 }
 
+/// An offscreen webview surface registered by a desktop app.
+public struct SurfaceInfo: Sendable, Equatable {
+    public var id: String
+    public var label: String?
+    /// Global top-left screen points.
+    public var frame: CGRect
+
+    public init(id: String, label: String? = nil, frame: CGRect) {
+        self.id = id
+        self.label = label.flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : AXElementInfo.truncate(trimmed, to: 80)
+        }
+        self.frame = frame
+    }
+}
+
 public enum AnnotationMode: String, Sendable, Codable {
     case element, window, region
 }
@@ -99,16 +134,19 @@ public struct Target: Sendable, Equatable {
     public var element: AXElementInfo?
     /// From the window down to the element.
     public var path: [AXElementInfo]
-    /// `AXURL` of the enclosing web area, for web content.
+    /// `AXURL` of the enclosing web area, or the URL reported by an offscreen surface.
     public var webUrl: String?
     /// The enclosing web area on screen, in global top-left points: the page's viewport.
     public var webArea: CGRect?
-    /// The DOM element, when the app exposes a DevTools port.
+    /// The DOM element, from Chrome DevTools or an offscreen surface hit-test endpoint.
     public var dom: DOMInfo?
+    /// The offscreen webview surface that answered the hit test, when any.
+    public var surface: SurfaceInfo?
 
     public init(
         mode: AnnotationMode, app: AppInfo, window: WindowInfo, frame: CGRect,
-        element: AXElementInfo? = nil, path: [AXElementInfo] = [], webUrl: String? = nil, webArea: CGRect? = nil
+        element: AXElementInfo? = nil, path: [AXElementInfo] = [], webUrl: String? = nil,
+        webArea: CGRect? = nil, dom: DOMInfo? = nil, surface: SurfaceInfo? = nil
     ) {
         self.mode = mode
         self.app = app
@@ -118,6 +156,8 @@ public struct Target: Sendable, Equatable {
         self.path = path
         self.webUrl = webUrl
         self.webArea = webArea
+        self.dom = dom
+        self.surface = surface
     }
 
     public var pathLabels: [String] { path.map(\.label) }
@@ -131,13 +171,19 @@ public struct Target: Sendable, Equatable {
         }
     }
 
-    /// The overlay label: app name, then role and title.
+    /// The overlay label: app name (plus surface label when present), then element and component.
     public var overlayLabel: String {
-        switch mode {
-        case .element where dom?.react != nil: "\(app.name) · \(elementLabel) · \(dom?.react ?? "")"
-        case .element: "\(app.name) · \(elementLabel)"
-        case .window: "\(app.name) · Window (no element found)"
-        case .region: "\(app.name) · Region"
+        let prefix: String
+        if let label = surface?.label, !label.isEmpty, label != app.name {
+            prefix = "\(app.name) · \(label)"
+        } else {
+            prefix = app.name
+        }
+        return switch mode {
+        case .element where dom?.react != nil: "\(prefix) · \(elementLabel) · \(dom?.react ?? "")"
+        case .element: "\(prefix) · \(elementLabel)"
+        case .window: "\(prefix) · Window (no element found)"
+        case .region: "\(prefix) · Region"
         }
     }
 }

@@ -42,10 +42,12 @@ public struct Annotation: Codable, Sendable, Equatable {
         public var webUrl: String?
         public var mode: AnnotationMode
         public var project: String?
-        /// The DOM element, when the app exposes a DevTools port.
+        /// The DOM element, from Chrome DevTools or an offscreen surface hit-test endpoint.
         public var dom: DOM?
+        /// The offscreen webview surface that answered the hit test, when present.
+        public var surface: Surface?
 
-        enum CodingKeys: String, CodingKey { case app, window, ax, webUrl, mode, project, dom }
+        enum CodingKeys: String, CodingKey { case app, window, ax, webUrl, mode, project, dom, surface }
 
         public func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -56,6 +58,22 @@ public struct Annotation: Codable, Sendable, Equatable {
             try c.encode(mode, forKey: .mode)
             try c.encode(project, forKey: .project)
             try c.encode(dom, forKey: .dom)
+            try c.encodeIfPresent(surface, forKey: .surface)
+        }
+    }
+
+    public struct Surface: Codable, Sendable, Equatable {
+        public var id: String
+        public var label: String?
+        public var frame: Box
+
+        enum CodingKeys: String, CodingKey { case id, label, frame }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(label, forKey: .label)
+            try c.encode(frame, forKey: .frame)
         }
     }
 
@@ -63,6 +81,27 @@ public struct Annotation: Codable, Sendable, Equatable {
         public var tag: String
         public var selector: String
         public var html: String
+        public var id: String?
+        public var classes: [String]?
+        public var text: String?
+        public var a11yId: String?
+        public var file: String?
+        public var line: Int?
+
+        enum CodingKeys: String, CodingKey { case tag, selector, html, id, classes, text, a11yId, file, line }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(tag, forKey: .tag)
+            try c.encode(selector, forKey: .selector)
+            try c.encode(html, forKey: .html)
+            try c.encodeIfPresent(id, forKey: .id)
+            if let classes, !classes.isEmpty { try c.encode(classes, forKey: .classes) }
+            try c.encodeIfPresent(text, forKey: .text)
+            try c.encodeIfPresent(a11yId, forKey: .a11yId)
+            try c.encodeIfPresent(file, forKey: .file)
+            try c.encodeIfPresent(line, forKey: .line)
+        }
     }
 
     public struct App: Codable, Sendable, Equatable {
@@ -153,32 +192,48 @@ public struct Annotation: Codable, Sendable, Equatable {
         component = dom?.component
         react = dom?.react
         components = dom.map(\.components).flatMap { $0.isEmpty ? nil : $0 }
-        appearance = dom?.appearance
-        url = target.webUrl ?? "app://\(target.app.bundleId ?? target.app.name)"
-        if let title = target.window.title, !title.isEmpty, title != target.app.name {
-            pathname = "\(target.app.name) — \(title)"
+        if let dom {
+            appearance = dom.appearance
+        } else if target.mode == .element, let classes = target.element?.domClasses, !classes.isEmpty {
+            appearance = DOMInfo.Appearance(classes: classes, computed: [:], utilities: [:])
         } else {
-            pathname = target.app.name
+            appearance = nil
         }
+        url = target.webUrl ?? "app://\(target.app.bundleId ?? target.app.name)"
+        var pathnameParts = [target.app.name]
+        if let title = target.window.title, !title.isEmpty, title != target.app.name {
+            pathnameParts.append(title)
+        }
+        if let surfaceLabel = target.surface?.label, !surfaceLabel.isEmpty, !pathnameParts.contains(surfaceLabel) {
+            pathnameParts.append(surfaceLabel)
+        }
+        pathname = pathnameParts.joined(separator: " — ")
         boundingBox = Box(target.frame)
         self.screenSize = "\(Int(screenSize.width))px, \(Int(screenSize.height))px"
         self.screenshot = screenshot
-        let element = target.element
+        let axElement = target.element
+        let hasAX = target.mode == .element && (axElement != nil || !labels.isEmpty)
         native = Native(
             app: App(name: target.app.name, bundleId: target.app.bundleId, pid: target.app.pid),
             window: Window(title: target.window.title, id: target.window.id, frame: Box(target.window.frame)),
-            ax: target.mode == .element
+            ax: hasAX
                 ? AX(
-                    role: element?.role, subrole: element?.subrole,
-                    roleDescription: element?.roleDescription, title: element?.title,
-                    description: element?.description, identifier: element?.identifier,
-                    value: element?.value, domId: element?.domId, domClasses: element?.domClasses ?? [],
-                    text: element?.text, path: labels)
+                    role: axElement?.role, subrole: axElement?.subrole,
+                    roleDescription: axElement?.roleDescription, title: axElement?.title,
+                    description: axElement?.description, identifier: axElement?.identifier,
+                    value: axElement?.value, domId: axElement?.domId, domClasses: axElement?.domClasses ?? [],
+                    text: axElement?.text, path: labels)
                 : nil,
             webUrl: target.webUrl,
             mode: target.mode,
             project: project,
-            dom: dom.map { DOM(tag: $0.tag, selector: $0.selector, html: $0.html) }
+            dom: dom.map {
+                DOM(
+                    tag: $0.tag, selector: $0.selector, html: $0.html,
+                    id: $0.id, classes: $0.appearance.classes.isEmpty ? nil : $0.appearance.classes,
+                    text: $0.text, a11yId: $0.a11yId, file: $0.file, line: $0.line)
+            },
+            surface: target.surface.map { Surface(id: $0.id, label: $0.label, frame: Box($0.frame)) }
         )
     }
 

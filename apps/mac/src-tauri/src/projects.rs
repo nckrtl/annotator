@@ -338,11 +338,22 @@ mod tests {
 
     #[test]
     fn record_routing() {
-        let routes = Routes { projects: vec![docs()] };
+        let routes = Routes { projects: vec![docs(), local_web(), desktop()] };
         let store = ProjectsStore { routes, error: None, file: PathBuf::new() };
         let record = serde_json::json!({"native": {"app": {"bundleId": "com.google.Chrome"}, "window": {"title": "A"},
             "webUrl": "https://docs.example.com/x"}});
         assert_eq!(store.project_name(&record), "Docs");
+        let surface_record = serde_json::json!({
+            "element": "button \"Send\"",
+            "url": "http://localhost:3000/api",
+            "native": {
+                "app": {"name": "Desktop", "bundleId": DESKTOP, "pid": 1234},
+                "window": {"title": "Workspace", "id": 10},
+                "webUrl": "http://localhost:3000/api",
+                "surface": {"id": "api-panel", "label": "API Panel"}
+            }
+        });
+        assert_eq!(store.project_name(&surface_record), "Desktop Web");
         assert_eq!(store.project_name(&serde_json::json!({"native": {}})), INBOX);
     }
 

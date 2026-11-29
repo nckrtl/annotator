@@ -1,0 +1,578 @@
+import CoreGraphics
+import Darwin
+import Foundation
+
+/// A rectangle in JSON (`{ "x", "y", "width", "height" }`), in global top-left screen points.
+public struct SurfaceFrame: Codable, Sendable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public var cgRect: CGRect? {
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite else { return nil }
+        let rect = CGRect(x: x, y: y, width: width, height: height)
+        return Geometry.isUsable(rect) ? rect : nil
+    }
+}
+
+/// One active offscreen webview surface advertised by a desktop app in `~/.annotator/surfaces/<pid>.json`.
+public struct SurfaceDescriptor: Codable, Sendable, Equatable {
+    public var id: String
+    public var label: String?
+    public var windowId: UInt32?
+    public var frame: SurfaceFrame
+    public var hitTestUrl: String
+    public var token: String
+
+    public init(
+        id: String,
+        label: String? = nil,
+        windowId: UInt32? = nil,
+        frame: SurfaceFrame,
+        hitTestUrl: String,
+        token: String
+    ) {
+        self.id = id
+        self.label = label
+        self.windowId = windowId
+        self.frame = frame
+        self.hitTestUrl = hitTestUrl
+        self.token = token
+    }
+
+    /// Validated surface ready for hit testing, or nil when required fields or the loopback URL are invalid.
+    public var validated: ValidatedSurface? {
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty, !trimmedToken.isEmpty,
+            let rect = frame.cgRect,
+            let url = ServiceURL.loopbackHTTP(hitTestUrl)
+        else { return nil }
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ValidatedSurface(
+            id: AXElementInfo.truncate(trimmedId, to: 120),
+            label: cleanLabel.flatMap { $0.isEmpty ? nil : AXElementInfo.truncate($0, to: 80) },
+            windowId: windowId,
+            frame: rect,
+            hitTestURL: url,
+            token: trimmedToken
+        )
+    }
+}
+
+/// A validated entry from a process surface manifest.
+public struct ValidatedSurface: Sendable, Equatable {
+    public var id: String
+    public var label: String?
+    public var windowId: UInt32?
+    /// Global top-left screen points.
+    public var frame: CGRect
+    public var hitTestURL: URL
+    public var token: String
+
+    public var info: SurfaceInfo {
+        SurfaceInfo(id: id, label: label, frame: frame)
+    }
+}
+
+/// Per-process manifest at `~/.annotator/surfaces/<pid>.json`.
+public struct SurfaceManifest: Codable, Sendable, Equatable {
+    public var pid: Int32
+    public var surfaces: [SurfaceDescriptor]
+
+    public init(pid: Int32, surfaces: [SurfaceDescriptor]) {
+        self.pid = pid
+        self.surfaces = surfaces
+    }
+}
+
+/// Request body sent to `POST <hitTestUrl>`. Includes global top-left screen points (`x`, `y`,
+/// `screenX`, `screenY`) and surface-local points (`localX`, `localY`).
+public struct SurfaceHitRequest: Codable, Sendable, Equatable {
+    public var surfaceId: String
+    public var x: Double
+    public var y: Double
+    public var screenX: Double
+    public var screenY: Double
+    public var localX: Double
+    public var localY: Double
+
+    public init(surfaceId: String, point: CGPoint, surfaceFrame: CGRect) {
+        self.surfaceId = surfaceId
+        self.x = point.x
+        self.y = point.y
+        self.screenX = point.x
+        self.screenY = point.y
+        self.localX = point.x - surfaceFrame.minX
+        self.localY = point.y - surfaceFrame.minY
+    }
+}
+
+/// DOM element hit returned by a host app's `POST <hitTestUrl>` endpoint.
+public struct SurfaceHit: Codable, Sendable, Equatable {
+    public var tag: String
+    public var selector: String?
+    public var path: String?
+    public var elementPath: String?
+    public var id: String?
+    public var classes: [String]?
+    public var text: String?
+    public var a11yId: String?
+    public var html: String?
+    public var component: String?
+    public var file: String?
+    public var line: Int?
+    public var url: String?
+    public var frame: SurfaceFrame
+    /// `"screen"` (default, global top-left points) or `"surface"` (relative to the surface origin).
+    public var frameCoordinateSpace: String?
+
+    public init(
+        tag: String,
+        selector: String? = nil,
+        path: String? = nil,
+        elementPath: String? = nil,
+        id: String? = nil,
+        classes: [String]? = nil,
+        text: String? = nil,
+        a11yId: String? = nil,
+        html: String? = nil,
+        component: String? = nil,
+        file: String? = nil,
+        line: Int? = nil,
+        url: String? = nil,
+        frame: SurfaceFrame,
+        frameCoordinateSpace: String? = nil
+    ) {
+        self.tag = tag
+        self.selector = selector
+        self.path = path
+        self.elementPath = elementPath
+        self.id = id
+        self.classes = classes
+        self.text = text
+        self.a11yId = a11yId
+        self.html = html
+        self.component = component
+        self.file = file
+        self.line = line
+        self.url = url
+        self.frame = frame
+        self.frameCoordinateSpace = frameCoordinateSpace
+    }
+
+    /// Global top-left screen frame, clipped to the surface and window bounds.
+    public func screenFrame(surfaceFrame: CGRect, windowFrame: CGRect) -> CGRect? {
+        guard var rect = frame.cgRect else { return nil }
+        if frameCoordinateSpace?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "surface" {
+            rect = rect.offsetBy(dx: surfaceFrame.minX, dy: surfaceFrame.minY)
+        }
+        var clip = surfaceFrame
+        if Geometry.isUsable(windowFrame) {
+            clip = clip.intersection(windowFrame)
+        }
+        let clipped = rect.intersection(clip)
+        return Geometry.isUsable(clipped) ? clipped : nil
+    }
+
+    public var cleanURL: String? {
+        guard let url else { return nil }
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : AXElementInfo.truncate(trimmed, to: 1000)
+    }
+
+    /// Converts this hit into `DOMInfo` matching `@nckrtl/annotator` fields.
+    /// Returns nil when `tag` is empty or the frame is not usable.
+    public func toDOMInfo(surfaceFrame: CGRect, windowFrame: CGRect) -> (dom: DOMInfo, screenFrame: CGRect)? {
+        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanTag.isEmpty, let screenRect = screenFrame(surfaceFrame: surfaceFrame, windowFrame: windowFrame) else {
+            return nil
+        }
+        let cleanId = id?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanClasses = Array(
+            (classes ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(32)
+        )
+        let cleanText = text?
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+        let cleanA11yId = a11yId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanSelector = selector?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanComponent = component?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanFile = file?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanLine = line.flatMap { $0 > 0 ? $0 : nil }
+
+        let elementName = Self.formatElementName(
+            tag: cleanTag, id: cleanId, classes: cleanClasses, text: cleanText, a11yId: cleanA11yId)
+        let fallbackSelector = Self.fallbackSelector(tag: cleanTag, id: cleanId, classes: cleanClasses)
+        let resolvedSelector = cleanSelector ?? fallbackSelector
+        let resolvedPath = elementPath?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? path?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? resolvedSelector
+
+        let componentLocation: String?
+        if let cleanFile, let cleanLine {
+            componentLocation = "\(cleanFile):\(cleanLine)"
+        } else if let cleanFile {
+            componentLocation = cleanFile
+        } else {
+            componentLocation = cleanComponent
+        }
+
+        let reactLabel: String?
+        if let cleanComponent {
+            if cleanComponent.hasPrefix("<") {
+                reactLabel = cleanComponent
+            } else if !cleanComponent.contains("/") && !cleanComponent.contains(":") {
+                reactLabel = "<\(cleanComponent)>"
+            } else {
+                reactLabel = nil
+            }
+        } else {
+            reactLabel = nil
+        }
+
+        var frames: [DOMInfo.Frame] = []
+        if cleanComponent != nil || cleanFile != nil {
+            let frameName = cleanComponent ?? cleanFile.map { URL(fileURLWithPath: $0).lastPathComponent } ?? cleanTag
+            frames.append(DOMInfo.Frame(name: frameName, file: cleanFile, line: cleanLine))
+        }
+
+        let renderedHTML: String
+        if let html = html?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            renderedHTML = DOMInfo.redact(html)
+        } else {
+            renderedHTML = Self.synthesizeHTML(
+                tag: cleanTag, id: cleanId, classes: cleanClasses, a11yId: cleanA11yId, text: cleanText)
+        }
+
+        let localRect = DOMInfo.Rect(
+            x: screenRect.minX - surfaceFrame.minX,
+            y: screenRect.minY - surfaceFrame.minY,
+            width: screenRect.width,
+            height: screenRect.height
+        )
+        let dom = DOMInfo(
+            name: elementName,
+            path: resolvedPath,
+            tag: cleanTag,
+            selector: resolvedSelector,
+            html: renderedHTML,
+            rect: localRect,
+            component: componentLocation,
+            react: reactLabel,
+            components: frames,
+            appearance: DOMInfo.Appearance(classes: cleanClasses, computed: [:], utilities: [:]),
+            id: cleanId,
+            text: cleanText,
+            a11yId: cleanA11yId,
+            file: cleanFile,
+            line: cleanLine
+        ).clamped
+        return (dom, screenRect)
+    }
+
+    private static func formatElementName(
+        tag: String, id: String?, classes: [String], text: String?, a11yId: String?
+    ) -> String {
+        let head: String
+        if let id {
+            head = "\(tag)#\(id)"
+        } else if text == nil, a11yId == nil, !classes.isEmpty {
+            head = "\(tag)." + classes.prefix(2).joined(separator: ".")
+        } else {
+            head = tag
+        }
+        if let text {
+            let short = AXElementInfo.truncate(text, to: 40).replacingOccurrences(of: "\"", with: "\\\"")
+            return "\(head) \"\(short)\""
+        }
+        if let a11yId {
+            return "\(head) [\(AXElementInfo.truncate(a11yId, to: 40))]"
+        }
+        return head
+    }
+
+    private static func fallbackSelector(tag: String, id: String?, classes: [String]) -> String {
+        if let id { return "\(tag)#\(id)" }
+        if !classes.isEmpty { return "\(tag)." + classes.prefix(3).joined(separator: ".") }
+        return tag
+    }
+
+    private static func synthesizeHTML(
+        tag: String, id: String?, classes: [String], a11yId: String?, text: String?
+    ) -> String {
+        var attrs: [String] = []
+        if let id { attrs.append("id=\"\(id)\"") }
+        if !classes.isEmpty { attrs.append("class=\"\(classes.prefix(6).joined(separator: " "))\"") }
+        if let a11yId { attrs.append("data-a11y-id=\"\(a11yId)\"") }
+        let open = attrs.isEmpty ? "<\(tag)>" : "<\(tag) \(attrs.joined(separator: " "))>"
+        guard let text else { return open }
+        return "\(open) \(AXElementInfo.truncate(text, to: 120))"
+    }
+}
+
+/// Reads and validates per-PID offscreen webview surface manifests under `~/.annotator/surfaces/<pid>.json`.
+public final class SurfaceRegistry: @unchecked Sendable {
+    public static let maxManifestBytes = 256 * 1024
+
+    public let directory: URL
+    private let lock = NSLock()
+    private var cache: [Int32: CachedManifest] = [:]
+
+    private struct CachedManifest {
+        var mtimeSec: Int
+        var mtimeNsec: Int
+        var size: Int64
+        var surfaces: [ValidatedSurface]
+    }
+
+    public init(directory: URL = SurfaceRegistry.defaultDirectory) {
+        self.directory = directory
+    }
+
+    public static var defaultDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".annotator/surfaces", isDirectory: true)
+    }
+
+    public func manifestURL(for pid: Int32) -> URL {
+        directory.appendingPathComponent("\(pid).json", isDirectory: false)
+    }
+
+    /// Validated surfaces for `pid`, cached by file mtime and size. Returns `[]` when missing,
+    /// malformed, oversized, non-regular, or when the manifest's `pid` does not match.
+    public func surfaces(for pid: Int32) -> [ValidatedSurface] {
+        guard pid > 0 else { return [] }
+        let fileURL = manifestURL(for: pid)
+        var st = stat()
+        guard stat(fileURL.path, &st) == 0 else {
+            lock.withLock { cache[pid] = nil }
+            return []
+        }
+        // Only read regular files within the size cap (never block on a FIFO or device).
+        let isRegular = (st.st_mode & S_IFMT) == S_IFREG
+        guard isRegular, st.st_size > 0, st.st_size <= Self.maxManifestBytes else {
+            lock.withLock { cache[pid] = nil }
+            return []
+        }
+        let mtimeSec = Int(st.st_mtimespec.tv_sec)
+        let mtimeNsec = Int(st.st_mtimespec.tv_nsec)
+        let size = Int64(st.st_size)
+        if let hit = lock.withLock({ cache[pid] }),
+            hit.mtimeSec == mtimeSec, hit.mtimeNsec == mtimeNsec, hit.size == size
+        {
+            return hit.surfaces
+        }
+        let loaded = Self.readAndValidate(fileURL: fileURL, expectedPID: pid)
+        lock.withLock {
+            cache[pid] = CachedManifest(mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, size: size, surfaces: loaded)
+        }
+        return loaded
+    }
+
+    /// The matching surface covering `point` for a window owned by `pid`, if any.
+    /// Smallest area wins when surfaces overlap; later entries break ties.
+    /// For menu/flyout windows, a surface without a matching `windowId` only matches when it lies inside the menu frame.
+    public func surface(
+        at point: CGPoint, pid: Int32, windowId: UInt32? = nil, windowFrame: CGRect? = nil, windowIsMenu: Bool = false
+    ) -> ValidatedSurface? {
+        let candidates = surfaces(for: pid).enumerated().filter { _, surface in
+            guard surface.frame.contains(point) else { return false }
+            if let expectedWindow = surface.windowId, let windowId, expectedWindow != windowId {
+                return false
+            }
+            if windowIsMenu, surface.windowId == nil, let windowFrame {
+                return windowFrame.insetBy(dx: -2, dy: -2).contains(surface.frame)
+            }
+            return true
+        }
+        return candidates.min { lhs, rhs in
+            let a = lhs.element.frame.width * lhs.element.frame.height
+            let b = rhs.element.frame.width * rhs.element.frame.height
+            return a != b ? a < b : lhs.offset > rhs.offset
+        }?.element
+    }
+
+    /// The file's current modification signature, used to invalidate endpoint failure cooldowns on rewrite.
+    func manifestStamp(for pid: Int32) -> (Int, Int, Int64)? {
+        guard pid > 0 else { return nil }
+        var st = stat()
+        guard stat(manifestURL(for: pid).path, &st) == 0 else { return nil }
+        return (Int(st.st_mtimespec.tv_sec), Int(st.st_mtimespec.tv_nsec), Int64(st.st_size))
+    }
+
+    private static func readAndValidate(fileURL: URL, expectedPID: Int32) -> [ValidatedSurface] {
+        guard let data = try? Data(contentsOf: fileURL), data.count <= maxManifestBytes,
+            let manifest = try? JSONDecoder().decode(SurfaceManifest.self, from: data),
+            manifest.pid == expectedPID
+        else { return [] }
+        return manifest.surfaces.compactMap(\.validated)
+    }
+}
+
+/// Calls per-PID offscreen surface hit-test endpoints over loopback HTTP with a short timeout.
+/// Any error, timeout, redirect, or invalid response returns `nil` so callers fall back cleanly to AX.
+public actor SurfaceClient {
+    public static let defaultTimeout: TimeInterval = 0.15
+    public static let maxResponseBytes = 64 * 1024
+
+    public let registry: SurfaceRegistry
+    public let timeout: TimeInterval
+    private let cooldown: TimeInterval
+    private let session: URLSession
+
+    private struct FailureRecord {
+        var failedAt: Date
+        var stamp: (Int, Int, Int64)?
+    }
+
+    private var recentFailures: [String: FailureRecord] = [:]
+
+    public init(
+        registry: SurfaceRegistry = SurfaceRegistry(),
+        timeout: TimeInterval = SurfaceClient.defaultTimeout,
+        cooldown: TimeInterval = 1.0
+    ) {
+        self.registry = registry
+        self.timeout = timeout
+        self.cooldown = cooldown
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        configuration.waitsForConnectivity = false
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.connectionProxyDictionary = [:]
+        self.session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
+    }
+
+    /// Queries the matching offscreen webview surface for `(app.pid, window, point)` and returns
+    /// an enriched `Target` preserving parent app, window, surface, and optional AX context.
+    /// Returns `nil` when no surface covers `point` or the endpoint fails/times out.
+    public func hitTest(
+        at point: CGPoint,
+        app: AppInfo,
+        window: WindowInfo,
+        windowIsMenu: Bool = false,
+        axFallback: Target? = nil,
+        allowCooldown: Bool = false
+    ) async -> Target? {
+        guard let surface = registry.surface(
+            at: point, pid: app.pid, windowId: window.id, windowFrame: window.frame, windowIsMenu: windowIsMenu
+        ) else { return nil }
+
+        let key = "\(app.pid):\(surface.id)"
+        let stamp = registry.manifestStamp(for: app.pid)
+        if allowCooldown, cooldown > 0, let failure = recentFailures[key],
+            sameStamp(failure.stamp, stamp),
+            Date().timeIntervalSince(failure.failedAt) < cooldown
+        {
+            return nil
+        }
+
+        guard let hit = await requestHit(surface: surface, point: point) else {
+            recentFailures[key] = FailureRecord(failedAt: Date(), stamp: stamp)
+            return nil
+        }
+        recentFailures[key] = nil
+
+        guard let (dom, frame) = hit.toDOMInfo(surfaceFrame: surface.frame, windowFrame: window.frame) else {
+            return nil
+        }
+        var resolvedWindow = window
+        if (resolvedWindow.title?.isEmpty ?? true), let axTitle = axFallback?.window.title, !axTitle.isEmpty {
+            resolvedWindow.title = axTitle
+        }
+        return Target(
+            mode: .element,
+            app: app,
+            window: resolvedWindow,
+            frame: frame,
+            element: axFallback?.element,
+            path: axFallback?.path ?? [],
+            webUrl: hit.cleanURL,
+            webArea: surface.frame,
+            dom: dom,
+            surface: surface.info
+        )
+    }
+
+    private func requestHit(surface: ValidatedSurface, point: CGPoint) async -> SurfaceHit? {
+        // Re-verify loopback before sending a bearer token.
+        guard let url = ServiceURL.loopbackHTTP(surface.hitTestURL.absoluteString) else { return nil }
+        let payload = SurfaceHitRequest(surfaceId: surface.id, point: point, surfaceFrame: surface.frame)
+        guard let body = try? JSONEncoder().encode(payload) else { return nil }
+
+        var mutableRequest = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        mutableRequest.httpMethod = "POST"
+        mutableRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mutableRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        mutableRequest.setValue("Bearer \(surface.token)", forHTTPHeaderField: "Authorization")
+        mutableRequest.httpBody = body
+        let request = mutableRequest
+
+        let deadlineNanos = UInt64(max(0.01, timeout) * 1_000_000_000)
+        let session = self.session
+
+        let data: Data? = await withTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                do {
+                    let (data, response) = try await session.data(for: request)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                        !data.isEmpty, data.count <= Self.maxResponseBytes
+                    else { return nil }
+                    return data
+                } catch {
+                    return nil
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: deadlineNanos)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+
+        guard let data else { return nil }
+        if data.count == 4, String(data: data, encoding: .utf8) == "null" { return nil }
+        return try? JSONDecoder().decode(SurfaceHit.self, from: data)
+    }
+
+    private func sameStamp(_ a: (Int, Int, Int64)?, _ b: (Int, Int, Int64)?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (lhs?, rhs?): return lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
+        default: return false
+        }
+    }
+}
+
+/// Never follows redirects, so a local bearer token cannot leave loopback.
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

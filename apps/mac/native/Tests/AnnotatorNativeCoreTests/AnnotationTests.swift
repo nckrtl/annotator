@@ -32,6 +32,48 @@ struct AnnotationTests {
         #expect(row.label == #"AXGroup#submodules "Submodules How new worktrees""#)
         #expect(AXElementInfo(role: "AXGroup", domId: "").label == "AXGroup")
         #expect(AXElementInfo(role: "AXButton", title: "Save", text: "ignored").label == #"AXButton "Save""#)
+        let classed = AXElementInfo(role: "AXGroup", domClasses: ["  btn ", "btn-primary", "extra", ""], text: "Deploy")
+        #expect(classed.domClasses == ["btn", "btn-primary", "extra"])
+        #expect(classed.label == #"AXGroup.btn.btn-primary "Deploy""#)
+    }
+
+    @Test func axWebAreaMergesDomAttributesWithDesktopAppContext() throws {
+        let button = AXElementInfo(
+            role: "AXButton",
+            title: "Run Query",
+            domId: "run-query",
+            domClasses: ["btn", "btn-primary"]
+        )
+        let target = Target(
+            mode: .element,
+            app: AppInfo(name: "Studio", bundleId: "com.example.studio", pid: 412),
+            window: WindowInfo(title: "Workspace", id: 99, frame: CGRect(x: 0, y: 38, width: 1440, height: 900)),
+            frame: CGRect(x: 520, y: 180, width: 110, height: 32),
+            element: button,
+            path: [
+                AXElementInfo(role: "AXWindow", title: "Workspace"),
+                AXElementInfo(role: "AXSplitGroup"),
+                AXElementInfo(role: "AXWebArea", title: "SQL Console"),
+                AXElementInfo(role: "AXGroup", domClasses: ["toolbar", "sticky"]),
+                button,
+            ],
+            webUrl: "http://127.0.0.1:5173/console",
+            webArea: CGRect(x: 260, y: 80, width: 1180, height: 858)
+        )
+        let annotation = Annotation(comment: "Tighten padding", target: target, screenSize: CGSize(width: 2880, height: 1800), screenshot: nil)
+        #expect(annotation.element == #"AXButton#run-query "Run Query""#)
+        #expect(annotation.elementPath == #"AXWindow "Workspace" > AXSplitGroup > AXWebArea "SQL Console" > AXGroup.toolbar.sticky > AXButton#run-query "Run Query""#)
+        #expect(annotation.url == "http://127.0.0.1:5173/console")
+        #expect(annotation.pathname == "Studio — Workspace")
+        #expect(annotation.appearance?.classes == ["btn", "btn-primary"])
+        #expect(annotation.native.app == Annotation.App(name: "Studio", bundleId: "com.example.studio", pid: 412))
+        #expect(annotation.native.window.title == "Workspace")
+        #expect(annotation.native.webUrl == "http://127.0.0.1:5173/console")
+        #expect(annotation.native.ax?.domId == "run-query")
+        #expect(annotation.native.ax?.domClasses == ["btn", "btn-primary"])
+        #expect(annotation.native.ax?.path.count == 5)
+        let decoded = try Annotation.decode(annotation.encoded())
+        #expect(decoded == annotation)
     }
 
     @Test func valueIsTruncated() {

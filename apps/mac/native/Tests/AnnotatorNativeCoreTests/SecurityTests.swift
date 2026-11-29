@@ -30,6 +30,26 @@ struct SecurityTests {
         #expect(DebuggerEndpoint.socket(from: "http://127.0.0.1:9222/json", port: 9222) == nil)
     }
 
+    @Test func loopbackHTTPRejectsRemoteAndMalformedURLs() {
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1:49152/hit-test") != nil)
+        #expect(ServiceURL.loopbackHTTP("http://localhost:49152/hit-test") != nil)
+        #expect(ServiceURL.loopbackHTTP("http://[::1]:49152/hit-test") != nil)
+        #expect(ServiceURL.loopbackHTTP("https://127.0.0.1:8443/hit-test") != nil)
+        #expect(ServiceURL.loopbackHTTP("http://example.com/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("https://example.com/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://192.168.1.20:8080/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.2:8080/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1.evil.test:8080/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1@evil.test/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://user:pass@127.0.0.1:8080/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1:8080/hit-test?x=1") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1:8080/hit-test?") == nil)
+        #expect(ServiceURL.loopbackHTTP("http://127.0.0.1:8080/hit-test#frag") == nil)
+        #expect(ServiceURL.loopbackHTTP("file:///tmp/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("ws://127.0.0.1:8080/hit-test") == nil)
+        #expect(ServiceURL.loopbackHTTP("") == nil)
+    }
+
     @Test func domDropsSecretAttributes() throws {
         #expect(DOMInfo.redact(#"<input type="password" value="secret" src='x'>"#) == #"<input type="password">"#)
         let info = AXElementInfo(role: "AXSecureTextField", value: "hunter2")

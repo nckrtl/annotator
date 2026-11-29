@@ -70,7 +70,7 @@ struct AnnotationDetail: View {
         .annotationDeleteDialog(model, id: $deleting)
     }
     private func properties(_ item: JSON) -> [(String, String)] {
-        var rows = [("Status", AnnotationCollection.statusTitle(item["status"].string)), ("Project", item["native"]["project"].string), ("Element", item["element"].string), ("Component", item["component"].string), ("React", item["react"].string), ("Selector", item["native"]["dom"]["selector"].string), ("Path", item["elementPath"].string), ("URL", item["url"].string), ("Window", item["pathname"].string), ("App", item["native"]["app"]["name"].string), ("Bundle ID", item["native"]["app"]["bundleId"].string), ("Mode", item["native"]["mode"].string.capitalized), ("Screen", item["screenSize"].string)]
+        var rows = [("Status", AnnotationCollection.statusTitle(item["status"].string)), ("Project", item["native"]["project"].string), ("Element", item["element"].string), ("Component", item["component"].string), ("React", item["react"].string), ("Selector", item["native"]["dom"]["selector"].string), ("Path", item["elementPath"].string), ("URL", item["url"].string), ("Window", item["pathname"].string), ("Surface", item["native"]["surface"]["label"].string), ("App", item["native"]["app"]["name"].string), ("Bundle ID", item["native"]["app"]["bundleId"].string), ("Mode", item["native"]["mode"].string.capitalized), ("Screen", item["screenSize"].string)]
         let box = item["boundingBox"]
         if box != .null { rows.append(("Bounds", "\(box["x"].int), \(box["y"].int) · \(box["width"].int) × \(box["height"].int) pt")) }
         for (label, key) in [("Created", "createdAt"), ("Claimed", "claimedAt"), ("Completed", "completedAt")] {

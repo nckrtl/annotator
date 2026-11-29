@@ -15,6 +15,7 @@ mod queue;
 mod retention;
 mod service_url;
 mod settings;
+mod surfaces;
 #[cfg(test)]
 mod testutil;
 mod windows;

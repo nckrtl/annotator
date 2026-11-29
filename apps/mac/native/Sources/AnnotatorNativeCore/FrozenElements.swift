@@ -5,15 +5,23 @@ public struct FrozenWindow: Sendable, Equatable {
     public var id: UInt32
     /// Global top-left points.
     public var frame: CGRect
+    /// Owner app and window metadata captured at freeze time, even for unmapped windows.
+    public var app: AppInfo?
+    public var window: WindowInfo?
     /// The window itself, when its elements were mapped. Nil keeps hover there live.
     public var target: Target?
     public var elements: [Target]
     /// A menu or flyout. It closes once the comment panel takes focus, so only the map can answer for it.
     public var menu: Bool
 
-    public init(id: UInt32, frame: CGRect, target: Target? = nil, elements: [Target] = [], menu: Bool = false) {
+    public init(
+        id: UInt32, frame: CGRect, app: AppInfo? = nil, window: WindowInfo? = nil,
+        target: Target? = nil, elements: [Target] = [], menu: Bool = false
+    ) {
         self.id = id
         self.frame = frame
+        self.app = app
+        self.window = window
         self.target = target
         self.elements = elements
         self.menu = menu
@@ -34,6 +42,11 @@ public struct FrozenElements: Sendable, Equatable {
 
     public init(windows: [FrozenWindow] = []) {
         self.windows = windows
+    }
+
+    /// The frontmost frozen window covering `point`, if any.
+    public func window(at point: CGPoint) -> FrozenWindow? {
+        windows.first(where: { $0.frame.contains(point) })
     }
 
     /// The frontmost window at `point` decides. In a mapped window, the smallest element at `point`

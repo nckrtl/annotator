@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// The DOM element under the cursor, read over the Chrome DevTools Protocol.
+/// The DOM element under the cursor, read over Chrome DevTools or an offscreen surface hit-test endpoint.
 /// The fields match the web annotator (`@nckrtl/annotator`), so agents read native and web records alike.
 public struct DOMInfo: Codable, Sendable, Equatable {
     /// The web annotator's element name, such as `button "Save"` or `rounded lg`.
@@ -15,30 +15,89 @@ public struct DOMInfo: Codable, Sendable, Equatable {
     public var html: String
     /// The element's frame in page viewport points (zoom applied).
     public var rect: Rect
-    /// `file:line` of the nearest app component, from React's debug info.
+    /// `file:line` of the nearest app component, from React's debug info or a surface hit.
     public var component: String?
     /// The nearest React components, outermost first: `<Settings> <Row>`.
     public var react: String?
     public var components: [Frame]
     public var appearance: Appearance
+    /// Optional HTML `id`, text excerpt, accessibility id, and source file/line (set by offscreen surface hits).
+    public var id: String?
+    public var text: String?
+    public var a11yId: String?
+    public var file: String?
+    public var line: Int?
+
+    public init(
+        name: String,
+        path: String,
+        tag: String,
+        selector: String,
+        html: String,
+        rect: Rect,
+        component: String? = nil,
+        react: String? = nil,
+        components: [Frame] = [],
+        appearance: Appearance = Appearance(classes: [], computed: [:], utilities: [:]),
+        id: String? = nil,
+        text: String? = nil,
+        a11yId: String? = nil,
+        file: String? = nil,
+        line: Int? = nil
+    ) {
+        self.name = name
+        self.path = path
+        self.tag = tag
+        self.selector = selector
+        self.html = html
+        self.rect = rect
+        self.component = component
+        self.react = react
+        self.components = components
+        self.appearance = appearance
+        self.id = id
+        self.text = text
+        self.a11yId = a11yId
+        self.file = file
+        self.line = line
+    }
 
     public struct Rect: Codable, Sendable, Equatable {
         public var x: Double
         public var y: Double
         public var width: Double
         public var height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
     }
 
     public struct Frame: Codable, Sendable, Equatable {
         public var name: String
         public var file: String?
         public var line: Int?
+
+        public init(name: String, file: String? = nil, line: Int? = nil) {
+            self.name = name
+            self.file = file
+            self.line = line
+        }
     }
 
     public struct Appearance: Codable, Sendable, Equatable {
         public var classes: [String]
         public var computed: [String: String]
         public var utilities: [String: String]
+
+        public init(classes: [String] = [], computed: [String: String] = [:], utilities: [String: String] = [:]) {
+            self.classes = classes
+            self.computed = computed
+            self.utilities = utilities
+        }
     }
 
     /// The element's frame in global top-left screen points. `viewport` is the page's web area on screen.
@@ -63,6 +122,7 @@ public struct DOMInfo: Codable, Sendable, Equatable {
         var copy = self
         copy.name = AXElementInfo.truncate(name, to: 200)
         copy.path = AXElementInfo.truncate(path, to: 300)
+        copy.tag = AXElementInfo.truncate(tag, to: 60)
         copy.selector = AXElementInfo.truncate(selector, to: 300)
         copy.html = DOMInfo.redact(html)
         copy.component = component.map { AXElementInfo.truncate($0, to: 200) }
@@ -70,6 +130,16 @@ public struct DOMInfo: Codable, Sendable, Equatable {
         copy.components = Array(components.prefix(12)).map { frame in
             Frame(name: AXElementInfo.truncate(frame.name, to: 80), file: frame.file.map { AXElementInfo.truncate($0, to: 200) }, line: frame.line)
         }
+        copy.appearance = Appearance(
+            classes: Array(appearance.classes.prefix(32)).map { AXElementInfo.truncate($0, to: 80) },
+            computed: appearance.computed,
+            utilities: appearance.utilities
+        )
+        copy.id = id.map { AXElementInfo.truncate($0, to: 120) }
+        copy.text = text.map { AXElementInfo.truncate($0, to: 120) }
+        copy.a11yId = a11yId.map { AXElementInfo.truncate($0, to: 120) }
+        copy.file = file.map { AXElementInfo.truncate($0, to: 200) }
+        copy.line = line.flatMap { $0 > 0 ? $0 : nil }
         return copy
     }
 

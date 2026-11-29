@@ -136,6 +136,10 @@ pub fn setup(app: &crate::runtime::AppHandle) {
     shared(app).queue.start(client(app));
     let retry = app.clone();
     crate::runtime::spawn(async move { retry_pending(&retry).await });
+    let pruned = crate::surfaces::prune_stale(&crate::surfaces::directory(&home()));
+    if pruned > 0 {
+        crate::log(&format!("Pruned {pruned} stale surface manifest(s)"));
+    }
     emit_state(app);
 }
 

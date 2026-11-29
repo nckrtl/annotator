@@ -22,6 +22,7 @@ final class OverlayController {
 
     private let reader: AXReader
     private let devTools = DevTools()
+    private let surfaces = SurfaceClient()
     private var panels: [OverlayPanel] = []
     private(set) var state: State = .hovering(nil)
     /// The screen as it was when annotate mode started. Empty until the capture is done, or when it failed.
@@ -228,11 +229,34 @@ final class OverlayController {
         freeze(target)
     }
 
-    /// Accessibility first. `dom` asks DevTools for the real element. Hover leaves it off:
-    /// a probe on every move stalls the highlight and runs script in the page.
+    /// Checks registered offscreen webview surfaces first (for both live hover and click/frozen windows),
+    /// then falls back to Accessibility and (on click) Chrome DevTools.
     private func resolve(_ point: CGPoint, dom: Bool) async -> Target? {
+        let frozenWindow = frozen.window(at: point)
+        let frozenLookup = frozen.lookup(point)
+        let mappedTarget: Target? = if case .mapped(let target, _) = frozenLookup { target } else { nil }
+
+        let owner: (AppInfo, WindowInfo)?
+        if let app = frozenWindow?.app, let window = frozenWindow?.window {
+            owner = (app, window)
+        } else {
+            owner = await reader.window(at: point)
+        }
+        if let (app, window) = owner,
+            let surfaceTarget = await surfaces.hitTest(
+                at: point,
+                app: app,
+                window: window,
+                windowIsMenu: frozenWindow?.menu ?? false,
+                axFallback: mappedTarget,
+                allowCooldown: !dom
+            )
+        {
+            return surfaceTarget
+        }
+
         // A click in a mapped app window reads it live, for the web URL and DOM; menus may close, so the map answers.
-        if case .mapped(let target, let menu) = frozen.lookup(point), menu || !dom { return target }
+        if case .mapped(let target, let menu) = frozenLookup, menu || !dom { return target }
         guard let target = await reader.target(at: point, text: dom) else { return nil }
         guard dom else { return target }
         let appKitPoint = Geometry.appKit(fromTopLeft: CGRect(origin: point, size: .zero), mainScreenHeight: NSScreen.mainHeight).origin

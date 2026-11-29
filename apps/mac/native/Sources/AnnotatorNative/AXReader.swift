@@ -124,15 +124,20 @@ final class AXReader: @unchecked Sendable {
                 (0..<20).contains(layer) || AXReader.menuLayers.contains(layer),
                 let found = window(from: info)
             else { continue }
-            var window = FrozenWindow(id: found.window.id, frame: found.window.frame)
+            var window = FrozenWindow(
+                id: found.window.id, frame: found.window.frame, app: found.app, window: found.window)
             let isMenu = menuLayers.contains(layer) && found.window.frame.height > 40
             let isFocused = found.app.pid == focusedPid && focusedFrame.map { Self.same($0, found.window.frame) } == true
+            if isFocused, let focusedApp {
+                enableElectronAccessibility(focusedApp, pid: found.app.pid, bundleURL: found.bundleURL)
+            }
             if isMenu || isFocused, Date() < deadline,
                 let root = isFocused ? focusedWindow : rootElement(of: found),
                 let mapped = map(root, in: found, until: deadline)
             {
-                window.target = Target(mode: .window, app: found.app, window: found.window, frame: found.window.frame)
-                window.elements = mapped
+                window.target = Target(mode: .window, app: found.app, window: mapped.window, frame: found.window.frame)
+                window.window = mapped.window
+                window.elements = mapped.elements
                 window.menu = isMenu
             }
             frozen.windows.append(window)
@@ -169,37 +174,60 @@ final class AXReader: @unchecked Sendable {
     }
 
     /// Every element under `root` that shows inside the window, breadth first, with its path from `root`.
+    /// Propagates enclosing `AXWebArea` URLs and frames so frozen web hits keep DOM and page context.
     /// Nil when the tree does not finish by `deadline` or has more than 5,000 elements.
-    private func map(_ root: AXUIElement, in found: FoundWindow, until deadline: Date) -> [Target]? {
+    private func map(_ root: AXUIElement, in found: FoundWindow, until deadline: Date) -> (window: WindowInfo, elements: [Target])? {
+        var windowInfo = found.window
+        if (attribute(root, kAXRoleAttribute) as String?) == kAXWindowRole,
+            let title: String = attribute(root, kAXTitleAttribute), !title.isEmpty
+        {
+            windowInfo.title = title
+        }
+        let windowWebURL = webURL(of: root, requireScheme: true)
         var targets: [Target] = []
-        var queue: [(AXUIElement, [AXElementInfo])] = [(root, [])]
+        var queue: [(AXUIElement, [AXElementInfo], String?, CGRect?)] = [(root, [], nil, nil)]
         var index = 0
         while index < queue.count {
             guard index < 5_000, Date() < deadline else { return nil }
-            let (element, parents) = queue[index]
+            let (element, parents, inheritedWebURL, inheritedWebArea) = queue[index]
             index += 1
             let node = read(element)
             let path = parents + [node.info]
-            if let frame = node.frame?.intersection(found.window.frame), Geometry.isUsable(frame) {
-                targets.append(Target(
-                    mode: .element, app: found.app, window: found.window, frame: frame, element: node.info, path: path))
+            var currentWebURL = inheritedWebURL
+            var currentWebArea = inheritedWebArea
+            if node.info.role == "AXWebArea" {
+                if let areaFrame = node.frame { currentWebArea = areaFrame }
+                if let candidate = webURL(of: element) {
+                    if candidate != "about:blank" || currentWebURL == nil {
+                        currentWebURL = candidate
+                    }
+                }
+                if currentWebURL == nil {
+                    currentWebURL = windowWebURL
+                }
             }
-            queue.append(contentsOf: node.children.map { ($0, path) })
+            if let frame = node.frame?.intersection(windowInfo.frame), Geometry.isUsable(frame) {
+                targets.append(Target(
+                    mode: .element, app: found.app, window: windowInfo, frame: frame,
+                    element: node.info, path: path, webUrl: currentWebURL, webArea: currentWebArea))
+            }
+            queue.append(contentsOf: node.children.map { ($0, path, currentWebURL, currentWebArea) })
         }
-        return targets
+        return (windowInfo, targets)
     }
 
     private static let mappedAttributes: [String] = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute, kAXTitleAttribute,
         kAXDescriptionAttribute, kAXIdentifierAttribute, kAXValueAttribute, kAXHelpAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
+        "AXDOMIdentifier", "AXDOMClassList",
     ]
 
     /// One element's details, frame and children in a single accessibility call.
     private func read(_ element: AXUIElement) -> (info: AXElementInfo, frame: CGRect?, children: [AXUIElement]) {
         var raw: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, Self.mappedAttributes as CFArray, [], &raw) == .success,
-            let values = raw as? [AnyObject], values.count == 11
+            let values = raw as? [AnyObject], values.count == 13
         else { return (info(element), frame(of: element), attribute(element, kAXChildrenAttribute) ?? []) }
         func string(_ i: Int) -> String? {
             if let text = values[i] as? String { return text.isEmpty ? nil : text }
@@ -221,7 +249,8 @@ final class AXReader: @unchecked Sendable {
         let info = AXElementInfo(
             role: values[0] as? String, subrole: values[1] as? String, roleDescription: values[2] as? String,
             title: values[3] as? String, description: values[4] as? String, identifier: values[5] as? String,
-            value: string(6), help: values[7] as? String)
+            value: string(6), help: values[7] as? String,
+            domId: values[11] as? String, domClasses: Self.parseClassList(values[12]))
         return (info, frame, children)
     }
 
@@ -286,16 +315,7 @@ final class AXReader: @unchecked Sendable {
             found.window.title = title
         }
 
-        var webUrl: String?
-        var webAreaFrame: CGRect?
-        if let webArea = chain.last(where: { (attribute($0, kAXRoleAttribute) as String?) == "AXWebArea" }) {
-            webAreaFrame = frame(of: webArea)
-            if let url: URL = attribute(webArea, "AXURL") {
-                webUrl = url.absoluteString
-            } else if let document: String = attribute(webArea, "AXDocument") {
-                webUrl = document
-            }
-        }
+        let (webUrl, webAreaFrame) = resolveWebArea(in: chain, path: path)
 
         // Large scroll content can extend past the window; clip to what is visible.
         guard let frame = frame(of: hit)?.intersection(found.window.frame), Geometry.isUsable(frame) else {
@@ -304,6 +324,69 @@ final class AXReader: @unchecked Sendable {
         return Target(
             mode: .element, app: found.app, window: found.window, frame: frame,
             element: path.last, path: path, webUrl: webUrl, webArea: webAreaFrame)
+    }
+
+    /// Reads the enclosing `AXWebArea` frame and page URL (`AXURL`, then `AXDocument`).
+    /// Walks nested web areas innermost-first so iframes with `about:blank` inherit the outer page URL,
+    /// and falls back to an `AXWindow` URL only when the hit is inside an `AXWebArea`.
+    private func resolveWebArea(in chain: [AXUIElement], path: [AXElementInfo]) -> (url: String?, frame: CGRect?) {
+        var webAreaFrame: CGRect?
+        var webUrl: String?
+        var sawWebArea = false
+        for index in stride(from: chain.count - 1, through: 0, by: -1) {
+            guard path[index].role == "AXWebArea" else { continue }
+            sawWebArea = true
+            let area = chain[index]
+            if webAreaFrame == nil { webAreaFrame = frame(of: area) }
+            if let candidate = webURL(of: area) {
+                if candidate != "about:blank" {
+                    webUrl = candidate
+                    break
+                }
+                if webUrl == nil { webUrl = candidate }
+            }
+        }
+        if sawWebArea, webUrl == nil || webUrl == "about:blank", let windowElement = chain.first,
+            path.first?.role == kAXWindowRole, let windowURL = webURL(of: windowElement, requireScheme: true)
+        {
+            webUrl = windowURL
+        }
+        return (webUrl, webAreaFrame)
+    }
+
+    /// Reads `AXURL` then `AXDocument` as either `CFURL` or `CFString`.
+    private func webURL(of element: AXUIElement, requireScheme: Bool = false) -> String? {
+        for name in ["AXURL", "AXDocument"] {
+            guard let raw = rawAttribute(element, name) else { continue }
+            let value: String?
+            if let url = raw as? URL {
+                value = url.absoluteString
+            } else if let text = raw as? String {
+                value = text
+            } else {
+                value = nil
+            }
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                continue
+            }
+            if requireScheme, !trimmed.contains("://") { continue }
+            return trimmed
+        }
+        return nil
+    }
+
+    private static func parseClassList(_ raw: Any?) -> [String] {
+        if let list = raw as? [String] {
+            return list.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        }
+        if let objects = raw as? [AnyObject] {
+            return objects.compactMap { $0 as? String }
+                .flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        }
+        if let text = raw as? String {
+            return text.split(whereSeparator: \.isWhitespace).map(String.init)
+        }
+        return []
     }
 
     /// Electron apps expose an empty tree until a client asks for it. Ask once per process.
@@ -331,7 +414,7 @@ final class AXReader: @unchecked Sendable {
             value: secure ? nil : stringValue(element),
             help: attribute(element, kAXHelpAttribute),
             domId: attribute(element, "AXDOMIdentifier"),
-            domClasses: attribute(element, "AXDOMClassList") ?? [])
+            domClasses: Self.parseClassList(rawAttribute(element, "AXDOMClassList")))
     }
 
     /// The first few pieces of text below `element`, breadth first. Bounded, because big trees are slow.
